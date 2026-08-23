@@ -195,12 +195,24 @@ export const createEventSchema = z.object({
   start_date: dateOrDateTime,
   end_date: dateOrDateTime,
   all_day: z.boolean().optional(),
+  timezone: z.string().min(1).optional(),
   description: z.string().max(5000).optional(),
   location: z.string().max(500).optional(),
-}).superRefine((data, ctx) => refineDateRange(data, ctx, {
-  startKey: 'start_date',
-  endKey: 'end_date',
-}));
+}).superRefine((data, ctx) => {
+  refineDateRange(data, ctx, {
+    startKey: 'start_date',
+    endKey: 'end_date',
+  });
+  // RFC 5545 3.3.4: a DATE value has no zone, so a timezone on an all-day
+  // event is a contradiction and refusing it beats guessing which half wins
+  if (data.timezone && (data.all_day ?? isDateOnly(data.start_date))) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['timezone'],
+      message: 'timezone applies to timed events; drop it for an all-day event',
+    });
+  }
+});
 
 export const updateEventSchema = z.object({
   event_url: z.string().url('Invalid event URL'),

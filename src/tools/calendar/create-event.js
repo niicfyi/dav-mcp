@@ -1,7 +1,7 @@
 import { tsdavManager } from '../../tsdav-client.js';
 import { validateInput, createEventSchema, sanitizeICalString, isDateOnly } from '../../validation.js';
 import { formatSuccess } from '../../formatters.js';
-import { formatICalDate, formatICalDateOnly, generateUID, findCalendarOrThrow } from '../shared/helpers.js';
+import { formatICalDate, formatICalDateOnly, formatICalWallTime, assertTimeZone, generateUID, safeFilename, findCalendarOrThrow } from '../shared/helpers.js';
 
 /**
  * Create a new calendar event
@@ -32,6 +32,10 @@ export const createEvent = {
         type: 'boolean',
         description: 'Optional. All-day is inferred from the date format, so this is only needed to state the intent explicitly; it must agree with the format of start_date/end_date.',
       },
+      timezone: {
+        type: 'string',
+        description: 'Optional IANA timezone (e.g. "Europe/Paris"). When given, timed values are written as local time anchored to this zone (DTSTART;TZID=...), which keeps a recurring event at the same wall-clock hour across DST changes; without it they are written in UTC. A naive start_date/end_date ("2026-05-25T16:00:00") is read as wall time in this zone. Not valid for all-day events.',
+      },
       description: {
         type: 'string',
         description: 'Event description (optional)',
@@ -60,14 +64,23 @@ export const createEvent = {
     // and validation has already rejected the case where the two disagree
     const allDay = validated.all_day ?? isDateOnly(validated.start_date);
 
+    // Validation has already rejected timezone on an all-day event
+    const timezone = validated.timezone;
+    if (timezone) assertTimeZone(timezone);
+
     // RFC 5545 3.6.1: an all-day event is a DATE-valued DTSTART/DTEND, and the
-    // DTEND is exclusive. Anything else is a DATE-TIME in UTC.
+    // DTEND is exclusive. Anything else is a DATE-TIME: zone-anchored local
+    // time when a timezone is given (form #3), otherwise UTC.
     const dtstart = allDay
       ? `DTSTART;VALUE=DATE:${formatICalDateOnly(validated.start_date)}`
-      : `DTSTART:${formatICalDate(new Date(validated.start_date))}`;
+      : timezone
+        ? `DTSTART;TZID=${timezone}:${formatICalWallTime(validated.start_date, timezone)}`
+        : `DTSTART:${formatICalDate(new Date(validated.start_date))}`;
     const dtend = allDay
       ? `DTEND;VALUE=DATE:${formatICalDateOnly(validated.end_date)}`
-      : `DTEND:${formatICalDate(new Date(validated.end_date))}`;
+      : timezone
+        ? `DTEND;TZID=${timezone}:${formatICalWallTime(validated.end_date, timezone)}`
+        : `DTEND:${formatICalDate(new Date(validated.end_date))}`;
 
     // RFC 5545 3.1: content lines are delimited by CRLF, not LF
     const iCalString = [
@@ -88,7 +101,7 @@ export const createEvent = {
 
     const response = await client.createCalendarObject({
       calendar,
-      filename: `${uid}.ics`,
+      filename: safeFilename(uid, 'ics'),
       iCalString,
     });
 

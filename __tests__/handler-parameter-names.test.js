@@ -12,7 +12,20 @@
 import { jest } from '@jest/globals';
 
 // --- Mock tsdav-utils ---
-const mockUpdateFields = jest.fn((obj, fields) => 'UPDATED_ICAL_DATA');
+// A real minimal document rather than a placeholder string: the handler
+// refuses to PUT data that does not parse or that dropped a requested field,
+// so the mock's return value has to survive that gate.
+const UPDATED_ICAL_DATA = [
+  'BEGIN:VCALENDAR',
+  'VERSION:2.0',
+  'BEGIN:VEVENT',
+  'UID:event-1@test',
+  'DTSTAMP:20260101T000000Z',
+  'SUMMARY:Updated',
+  'END:VEVENT',
+  'END:VCALENDAR',
+].join('\r\n');
+const mockUpdateFields = jest.fn((obj, fields) => UPDATED_ICAL_DATA);
 jest.unstable_mockModule('tsdav-utils', () => ({
   updateFields: mockUpdateFields,
 }));

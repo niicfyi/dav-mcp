@@ -1,7 +1,7 @@
 import { tsdavManager } from '../../tsdav-client.js';
 import { validateInput, createContactSchema, sanitizeVCardString } from '../../validation.js';
 import { formatSuccess } from '../../formatters.js';
-import { findAddressbookOrThrow } from '../shared/helpers.js';
+import { findAddressbookOrThrow, safeFilename } from '../shared/helpers.js';
 
 /**
  * Create a new contact (vCard)
@@ -79,7 +79,7 @@ export const createContact = {
 
     const response = await client.createVCard({
       addressBook,
-      filename: `${uid}.vcf`,
+      filename: safeFilename(uid, 'vcf'),
       vCardString,
     });
 

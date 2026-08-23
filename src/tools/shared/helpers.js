@@ -30,12 +30,93 @@ export function formatICalDateOnly(dateOnly) {
 }
 
 /**
+ * Assert an IANA timezone name is one this runtime can resolve.
+ *
+ * Intl is the authority because it is what the read side already consults
+ * (see displayTimeZone in formatters.js), so a zone accepted on write is
+ * guaranteed to render on read.
+ *
+ * @param {string} tzid - IANA timezone name (e.g. "Europe/Paris")
+ */
+export function assertTimeZone(tzid) {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tzid });
+  } catch {
+    throw new Error(`Unknown IANA timezone "${tzid}"`);
+  }
+}
+
+/**
+ * Wall-clock parts of a datetime in a timezone.
+ *
+ * A naive input ("2026-05-25T16:00:00") already IS the wall clock the caller
+ * means: its digits are taken verbatim, nothing is converted. An absolute
+ * input (trailing Z or offset) names an instant: it is projected onto the
+ * zone's wall clock with Intl, the only timezone database the runtime ships.
+ *
+ * @param {string} value - ISO 8601 datetime, naive or absolute
+ * @param {string} tzid - IANA timezone name
+ * @returns {{year: number, month: number, day: number,
+ *            hour: number, minute: number, second: number}}
+ */
+export function wallTimeParts(value, tzid) {
+  const naive = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/.exec(value);
+  if (naive) {
+    const [, year, month, day, hour, minute, second] = naive.map(Number);
+    return { year, month, day, hour, minute, second };
+  }
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tzid,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(value));
+  const get = (type) => Number(parts.find((part) => part.type === type).value);
+  return {
+    year: get('year'), month: get('month'), day: get('day'),
+    hour: get('hour'), minute: get('minute'), second: get('second'),
+  };
+}
+
+/**
+ * Format a datetime as an iCal local DATE-TIME for use with a TZID parameter
+ * (RFC 5545 3.3.5 form #3: date with local time and time zone reference).
+ * No trailing Z: RFC 5545 3.2.19 forbids TZID on a UTC value.
+ *
+ * @param {string} value - ISO 8601 datetime, naive or absolute
+ * @param {string} tzid - IANA timezone name the wall clock belongs to
+ * @returns {string} Formatted iCal local date-time (YYYYMMDDTHHmmss)
+ */
+export function formatICalWallTime(value, tzid) {
+  const p = wallTimeParts(value, tzid);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${p.year}${pad(p.month)}${pad(p.day)}T${pad(p.hour)}${pad(p.minute)}${pad(p.second)}`;
+}
+
+/**
  * Generate unique UID for calendar objects
  * @param {string} prefix - Prefix for the UID (e.g., 'event', 'todo', 'contact')
  * @returns {string} Unique identifier
  */
 export function generateUID(prefix = 'object') {
   return `${prefix}-${Date.now()}@tsdav-mcp`;
+}
+
+/**
+ * Filename for a new DAV object, derived from its UID.
+ *
+ * The UID keeps its "...@tsdav-mcp" form inside the object, but the filename
+ * must not: a server replies with the href percent-encoded ("%40"), the
+ * client matches responses to requested URLs by string compare, and every
+ * later fetch of the object comes back empty. Only unreserved URL characters
+ * (RFC 3986 2.3) go into the name.
+ *
+ * @param {string} uid - the object's UID
+ * @param {string} extension - file extension without the dot ('ics', 'vcf')
+ * @returns {string} a filename that survives href round-trips verbatim
+ */
+export function safeFilename(uid, extension) {
+  return `${uid.replace(/[^A-Za-z0-9._~-]/g, '-')}.${extension}`;
 }
 
 /**

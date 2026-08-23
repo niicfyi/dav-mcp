@@ -1,4 +1,5 @@
 import ICAL from 'ical.js';
+import { wallTimeParts, assertTimeZone } from './helpers.js';
 
 /**
  * Rewrite DTSTART/DTEND on an existing calendar object.
@@ -23,9 +24,13 @@ import ICAL from 'ical.js';
  * @param {string} dates.startDate - YYYY-MM-DD when allDay, else ISO 8601
  * @param {string} dates.endDate - same form as startDate; exclusive when allDay
  * @param {boolean} dates.allDay - emit DATE values rather than DATE-TIME
+ * @param {string} [dates.timezone] - IANA name; anchor the values to this zone
+ *   (DTSTART;TZID=...) instead of converting to UTC. A naive datetime is read
+ *   as wall time in this zone.
  * @returns {string} the rewritten calendar object
  */
-export function setEventDates(iCalString, { startDate, endDate, allDay }) {
+export function setEventDates(iCalString, { startDate, endDate, allDay, timezone }) {
+  if (timezone) assertTimeZone(timezone);
   let component;
   try {
     component = new ICAL.Component(ICAL.parse(iCalString));
@@ -41,8 +46,8 @@ export function setEventDates(iCalString, { startDate, endDate, allDay }) {
     throw new Error('No VEVENT found in the calendar object');
   }
 
-  setDateProperty(vevent, 'dtstart', toICalTime(startDate, allDay));
-  setDateProperty(vevent, 'dtend', toICalTime(endDate, allDay));
+  setDateProperty(vevent, 'dtstart', toICalTime(startDate, allDay, timezone), timezone);
+  setDateProperty(vevent, 'dtend', toICalTime(endDate, allDay, timezone), timezone);
 
   // RFC 5545 3.6.1: "'dtend' and 'duration' MUST NOT occur in the same
   // 'eventprop'". An event stored as DTSTART + DURATION has just been given an
@@ -57,20 +62,31 @@ export function setEventDates(iCalString, { startDate, endDate, allDay }) {
  * Replace every occurrence of a date property with exactly one fresh property,
  * carrying only the parameters the new value implies.
  */
-function setDateProperty(vevent, name, time) {
+function setDateProperty(vevent, name, time, tzid) {
   vevent.removeAllProperties(name);
   const property = new ICAL.Property(name, vevent);
   // setValue on an ICAL.Time resets the property type, which is what writes
   // (or omits) the VALUE=DATE parameter
   property.setValue(time);
+  // A zone-anchored value is a floating time plus an explicit TZID parameter:
+  // ical.js serializes the floating value without Z, and RFC 5545 3.2.19
+  // forbids TZID on a UTC value, so the two halves only compose this way
+  if (tzid && !time.isDate) {
+    property.setParameter('tzid', tzid);
+  }
   vevent.addProperty(property);
 }
 
-function toICalTime(value, allDay) {
+function toICalTime(value, allDay, timezone) {
   if (allDay) {
     // fromDateString gives isDate = true, which is the whole point: no time,
     // no zone, and no host-timezone reinterpretation of the day
     return ICAL.Time.fromDateString(value);
+  }
+  if (timezone) {
+    // Wall clock in the target zone, built as a floating time; the TZID
+    // parameter added in setDateProperty is what anchors it
+    return new ICAL.Time({ ...wallTimeParts(value, timezone), isDate: false });
   }
   // true = UTC. The instant is what the caller asked for; a naive datetime is
   // read in the host timezone, matching what create_event already does.

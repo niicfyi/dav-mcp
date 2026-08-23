@@ -4,6 +4,8 @@ import { formatSuccess } from '../../formatters.js';
 import { z } from 'zod';
 import { updateFields } from 'tsdav-utils';
 import { setEventDates } from '../shared/event-dates.js';
+import { setEventRecurrence } from '../shared/event-recurrence.js';
+import { assertFieldsPresent } from '../shared/field-integrity.js';
 
 /**
  * Schema for field-based event updates
@@ -24,7 +26,25 @@ const updateEventFieldsSchema = z.object({
   start_date: dateOrDateTime.optional(),
   end_date: dateOrDateTime.optional(),
   all_day: z.boolean().optional(),
+  timezone: z.string().min(1).optional(),
 }).superRefine((data, ctx) => {
+  // timezone qualifies the date rewrite, so it cannot stand alone, and a DATE
+  // value has no zone to anchor (RFC 5545 3.3.4)
+  if (data.timezone) {
+    if (data.start_date === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['timezone'],
+        message: 'timezone only accompanies start_date/end_date',
+      });
+    } else if (data.all_day ?? isDateOnly(data.start_date)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['timezone'],
+        message: 'timezone applies to timed events; drop it for an all-day event',
+      });
+    }
+  }
   // The dates are the one property family the flat map cannot express
   // correctly — an all-day value needs a VALUE=DATE parameter, and writing
   // DTEND on an event stored as DTSTART + DURATION leaves both present, which
@@ -121,6 +141,10 @@ export const updateEventFields = {
       all_day: {
         type: 'boolean',
         description: 'Optional. All-day is inferred from the date format, so this is only needed to state the intent explicitly; it must agree with the format of start_date/end_date. This is the supported way to convert an event between all-day and timed.'
+      },
+      timezone: {
+        type: 'string',
+        description: 'Optional IANA timezone (e.g. "Europe/Paris"), given together with start_date/end_date. When present, the new times are written as local time anchored to this zone (DTSTART;TZID=...), which keeps a recurring event at the same wall-clock hour across DST changes; without it they are written in UTC. A naive datetime is read as wall time in this zone. Not valid for all-day events.'
       }
     },
     required: ['event_url', 'event_etag']
@@ -142,9 +166,27 @@ export const updateEventFields = {
 
     const calendarObject = currentEvents[0];
 
+    // A client that cannot match the server's percent-encoded href back to
+    // the requested URL returns a placeholder with no data. Updating that
+    // placeholder would report success while writing nothing, so it is
+    // refused loudly instead.
+    if (!calendarObject.data) {
+      throw new Error(
+        `The server returned no data for ${validated.event_url}. ` +
+        'The stored href may encode differently from the URL (for example "@" as "%40"); ' +
+        'nothing was updated.'
+      );
+    }
+
     // Step 2: Update fields using tsdav-utils (field-agnostic)
-    // Accepts any RFC 5545 property name (UPPERCASE)
-    let updatedData = updateFields(calendarObject, validated.fields || {});
+    // Accepts any RFC 5545 property name (UPPERCASE). RRULE leaves the flat
+    // map here: as a string it serializes to garbage (see event-recurrence.js),
+    // so it goes through a typed value the way the dates do.
+    const { RRULE: rrule, ...plainFields } = validated.fields || {};
+    let updatedData = updateFields(calendarObject, plainFields);
+    if (rrule !== undefined) {
+      updatedData = setEventRecurrence(updatedData, rrule);
+    }
 
     // Step 2b: dates go through the component API, not the fields map, because
     // an all-day value needs a VALUE=DATE parameter on the property
@@ -155,11 +197,17 @@ export const updateEventFields = {
         endDate: validated.end_date,
         // ?? not ||, so an explicit all_day: false stays reachable
         allDay: validated.all_day ?? isDateOnly(validated.start_date),
+        timezone: validated.timezone,
       });
       changedFields.push('DTSTART', 'DTEND');
     }
 
-    // Step 3: Send the updated event back to server
+    // Step 3: nothing goes to the server unless every requested field
+    // actually survived serialization — success has been reported over a
+    // dropped field twice before, and both times it was silent
+    assertFieldsPresent(updatedData, changedFields);
+
+    // Step 4: Send the updated event back to server
     const updateResponse = await client.updateCalendarObject({
       calendarObject: {
         url: validated.event_url,
